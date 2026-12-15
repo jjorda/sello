@@ -1,7 +1,9 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { useState, useRef, useEffect, useMemo } from 'react';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { GripVertical, Plus, Trash2, X } from 'lucide-react';
 import type { Card, List } from '@/types/kanban';
 import { useBoardStore } from '@/store/use-board-store';
 import { CardItem } from './card-item';
@@ -9,22 +11,44 @@ import { CardItem } from './card-item';
 interface BoardListProps {
   list: List;
   cards: Card[];
+  isOverlay?: boolean;
 }
 
-export function BoardList({ list, cards }: BoardListProps) {
+export function BoardList({ list, cards, isOverlay = false }: BoardListProps) {
   const updateListTitle = useBoardStore((s) => s.updateListTitle);
   const deleteList = useBoardStore((s) => s.deleteList);
   const addCard = useBoardStore((s) => s.addCard);
 
-  // Estado edición título lista
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [title, setTitle] = useState(list.title);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
-  // Estado añadir tarjeta
   const [isAddingCard, setIsAddingCard] = useState(false);
   const [newCardTitle, setNewCardTitle] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: list.id,
+    data: {
+      type: 'List',
+      list,
+    },
+    disabled: isOverlay,
+  });
+
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+  };
+
+  const cardIds = useMemo(() => cards.map((c) => c.id), [cards]);
 
   useEffect(() => {
     if (isEditingTitle) {
@@ -57,9 +81,25 @@ export function BoardList({ list, cards }: BoardListProps) {
   };
 
   return (
-    <div className="flex max-h-full w-72 shrink-0 flex-col rounded-xl bg-slate-100/95 p-2.5 shadow-md backdrop-blur-sm dark:bg-slate-900/90">
-      {/* Cabecera de la lista */}
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`flex max-h-full w-72 shrink-0 flex-col rounded-xl bg-slate-100/95 p-2.5 shadow-md backdrop-blur-sm dark:bg-slate-900/90 ${
+        isDragging ? 'opacity-40 ring-2 ring-sky-400' : ''
+      } ${isOverlay ? 'rotate-2 shadow-2xl ring-2 ring-sky-500' : ''}`}
+    >
+      {/* Cabecera de la lista con asa de arrastre */}
       <div className="mb-2 flex items-center justify-between gap-1 px-1">
+        <button
+          type="button"
+          {...attributes}
+          {...listeners}
+          className="cursor-grab rounded p-1 text-slate-400 hover:bg-slate-200/80 hover:text-slate-600 active:cursor-grabbing dark:hover:bg-slate-800"
+          title="Arrastrar lista"
+        >
+          <GripVertical className="h-4 w-4" />
+        </button>
+
         {isEditingTitle ? (
           <input
             ref={titleInputRef}
@@ -82,10 +122,10 @@ export function BoardList({ list, cards }: BoardListProps) {
               setTitle(list.title);
               setIsEditingTitle(true);
             }}
-            className="flex flex-1 items-center gap-2 rounded px-1.5 py-1 text-left text-sm font-semibold text-slate-800 hover:bg-slate-200/70 dark:text-slate-100 dark:hover:bg-slate-800"
+            className="flex flex-1 items-center gap-2 overflow-hidden rounded px-1.5 py-1 text-left text-sm font-semibold text-slate-800 hover:bg-slate-200/70 dark:text-slate-100 dark:hover:bg-slate-800"
           >
             <span className="truncate">{list.title}</span>
-            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+            <span className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
               {cards.length}
             </span>
           </button>
@@ -102,10 +142,12 @@ export function BoardList({ list, cards }: BoardListProps) {
       </div>
 
       {/* Contenedor scrollable de tarjetas */}
-      <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-0.5 py-1">
-        {cards.map((card) => (
-          <CardItem key={card.id} card={card} />
-        ))}
+      <div className="flex min-h-[24px] flex-1 flex-col gap-2 overflow-y-auto px-0.5 py-1">
+        <SortableContext items={cardIds} strategy={verticalListSortingStrategy}>
+          {cards.map((card) => (
+            <CardItem key={card.id} card={card} />
+          ))}
+        </SortableContext>
       </div>
 
       {/* Pie: añadir nueva tarjeta */}

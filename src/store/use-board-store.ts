@@ -19,11 +19,13 @@ interface BoardState {
   // Acciones de listas
   addList: (title: string) => Promise<void>;
   updateListTitle: (listId: string, title: string) => Promise<void>;
+  setListsOrder: (reorderedLists: List[]) => Promise<void>;
   deleteList: (listId: string) => Promise<void>;
 
   // Acciones de tarjetas
   addCard: (listId: string, title: string) => Promise<void>;
   updateCard: (cardId: string, updates: Partial<Omit<Card, 'id' | 'boardId' | 'createdAt'>>) => Promise<void>;
+  setCardsOrder: (updatedCards: Card[], changedListIds: string[]) => Promise<void>;
   deleteCard: (cardId: string) => Promise<void>;
   setSelectedCardId: (cardId: string | null) => void;
 
@@ -88,6 +90,17 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     await get().repository.updateList(listId, { title: trimmed });
   },
 
+  setListsOrder: async (reorderedLists: List[]) => {
+    const withPositions = reorderedLists.map((list, idx) => ({
+      ...list,
+      position: (idx + 1) * 1000,
+    }));
+    set({ lists: withPositions });
+    await get().repository.reorderLists(
+      withPositions.map(({ id, position }) => ({ id, position }))
+    );
+  },
+
   deleteList: async (listId: string) => {
     set({
       lists: get().lists.filter((l) => l.id !== listId),
@@ -115,6 +128,29 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       ),
     });
     await get().repository.updateCard(cardId, updates);
+  },
+
+  setCardsOrder: async (updatedCards: Card[], changedListIds: string[]) => {
+    const uniqueListIds = Array.from(new Set(changedListIds));
+    const normalizedCards = [...updatedCards];
+
+    for (const listId of uniqueListIds) {
+      let idx = 1;
+      for (let i = 0; i < normalizedCards.length; i++) {
+        if (normalizedCards[i].listId === listId) {
+          normalizedCards[i] = { ...normalizedCards[i], position: idx * 1000 };
+          idx++;
+        }
+      }
+    }
+
+    set({ cards: normalizedCards });
+
+    const toSync = normalizedCards
+      .filter((c) => uniqueListIds.includes(c.listId))
+      .map(({ id, listId, position }) => ({ id, listId, position }));
+
+    await get().repository.syncCardsPositions(toSync);
   },
 
   deleteCard: async (cardId: string) => {

@@ -3,6 +3,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { HardDrive, Layers } from 'lucide-react';
 import { useBoardStore } from '@/store/use-board-store';
+import { SelloLogo } from '@/components/brand/sello-logo';
+
 
 export function BoardHeader() {
   const board = useBoardStore((s) => s.board);

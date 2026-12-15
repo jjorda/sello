@@ -76,6 +76,14 @@ export class IndexedDBRepository implements BoardRepository {
     await db.lists.update(listId, updates);
   }
 
+  async reorderLists(lists: Pick<List, 'id' | 'position'>[]): Promise<void> {
+    await db.transaction('rw', db.lists, async () => {
+      for (const item of lists) {
+        await db.lists.update(item.id, { position: item.position });
+      }
+    });
+  }
+
   async deleteList(listId: string): Promise<void> {
     await db.transaction('rw', db.lists, db.cards, async () => {
       await db.cards.where('listId').equals(listId).delete();
@@ -103,6 +111,19 @@ export class IndexedDBRepository implements BoardRepository {
 
   async updateCard(cardId: string, updates: Partial<Omit<Card, 'id' | 'boardId' | 'createdAt'>>): Promise<void> {
     await db.cards.update(cardId, { ...updates, updatedAt: new Date().toISOString() });
+  }
+
+  async syncCardsPositions(cards: Pick<Card, 'id' | 'listId' | 'position'>[]): Promise<void> {
+    const now = new Date().toISOString();
+    await db.transaction('rw', db.cards, async () => {
+      for (const item of cards) {
+        await db.cards.update(item.id, {
+          listId: item.listId,
+          position: item.position,
+          updatedAt: now,
+        });
+      }
+    });
   }
 
   async deleteCard(cardId: string): Promise<void> {

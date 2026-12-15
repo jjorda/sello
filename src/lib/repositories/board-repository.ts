@@ -8,11 +8,13 @@ export interface BoardRepository {
   // Lists
   createList(boardId: string, title: string, position: number): Promise<List>;
   updateList(listId: string, updates: Partial<Pick<List, 'title' | 'position'>>): Promise<void>;
+  reorderLists(lists: Pick<List, 'id' | 'position'>[]): Promise<void>;
   deleteList(listId: string): Promise<void>;
 
   // Cards
   createCard(boardId: string, listId: string, title: string, position: number): Promise<Card>;
   updateCard(cardId: string, updates: Partial<Omit<Card, 'id' | 'boardId' | 'createdAt'>>): Promise<void>;
+  syncCardsPositions(cards: Pick<Card, 'id' | 'listId' | 'position'>[]): Promise<void>;
   deleteCard(cardId: string): Promise<void>;
 
   // Labels (ilimitadas por tablero)
