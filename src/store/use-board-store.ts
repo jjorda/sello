@@ -1,5 +1,14 @@
 import { create } from 'zustand';
-import type { Board, BoardData, Card, Label, List } from '@/types/kanban';
+import { v4 as uuidv4 } from 'uuid';
+import type {
+  Board,
+  BoardData,
+  Card,
+  Checklist,
+  CustomFieldDef,
+  Label,
+  List,
+} from '@/types/kanban';
 import type { BoardRepository } from '@/lib/repositories/board-repository';
 import { indexedDBRepository } from '@/lib/repositories/indexeddb-repository';
 import {
@@ -29,6 +38,32 @@ function persistActiveBoardId(boardId: string | null): void {
   } catch {
     // Sin localStorage: la selección solo vive en memoria esta sesión.
   }
+}
+
+// Reemplaza un checklist por id aplicando una transformación (o lo deja igual).
+function mapChecklist(
+  card: Card,
+  checklistId: string,
+  fn: (checklist: Checklist) => Checklist
+): Checklist[] {
+  return (card.checklists ?? []).map((cl) => (cl.id === checklistId ? fn(cl) : cl));
+}
+
+// Copia local de tarjetas sin customFieldValues[fieldId]; `onlyValue` restringe
+// a los valores iguales (p. ej. al quitar una opción de un select).
+function dropCustomFieldValues(
+  cards: Card[],
+  fieldId: string,
+  onlyValue?: string | number
+): Card[] {
+  return cards.map((c) => {
+    const values = c.customFieldValues ?? {};
+    if (!Object.prototype.hasOwnProperty.call(values, fieldId)) return c;
+    if (onlyValue !== undefined && values[fieldId] !== onlyValue) return c;
+    const next = { ...values };
+    delete next[fieldId];
+    return { ...c, customFieldValues: next };
+  });
 }
 
 interface BoardState {
@@ -63,6 +98,29 @@ interface BoardState {
   setCardsOrder: (updatedCards: Card[], changedListIds: string[]) => Promise<void>;
   deleteCard: (cardId: string) => Promise<void>;
   setSelectedCardId: (cardId: string | null) => void;
+
+  // Tarjetas pro (Fase 3): portadas, adjuntos, checklists, vencimiento
+  setCardCover: (cardId: string, color: string) => Promise<void>;
+  setCardCoverImage: (cardId: string, file: File) => Promise<void>;
+  removeCardCover: (cardId: string) => Promise<void>;
+  addCardAttachment: (cardId: string, file: File) => Promise<void>;
+  removeCardAttachment: (cardId: string, attachmentId: string) => Promise<void>;
+  addChecklist: (cardId: string, title: string) => Promise<void>;
+  removeChecklist: (cardId: string, checklistId: string) => Promise<void>;
+  addChecklistItem: (cardId: string, checklistId: string, text: string) => Promise<void>;
+  toggleChecklistItem: (cardId: string, checklistId: string, itemId: string) => Promise<void>;
+  removeChecklistItem: (cardId: string, checklistId: string, itemId: string) => Promise<void>;
+  convertChecklistItemToCard: (cardId: string, checklistId: string, itemId: string) => Promise<void>;
+  setCardDueDate: (cardId: string, isoDate: string | null) => Promise<void>;
+  toggleCardDueComplete: (cardId: string) => Promise<void>;
+
+  // Campos personalizados (Fase 3): valores por tarjeta y definiciones del tablero
+  setCustomFieldValue: (cardId: string, fieldId: string, value: string | number | null) => Promise<void>;
+  addCustomField: (name: string, type: CustomFieldDef['type']) => Promise<void>;
+  updateCustomField: (fieldId: string, updates: Partial<Pick<CustomFieldDef, 'name' | 'type'>>) => Promise<void>;
+  removeCustomField: (fieldId: string) => Promise<void>;
+  addCustomFieldOption: (fieldId: string, label: string) => Promise<void>;
+  removeCustomFieldOption: (fieldId: string, optionId: string) => Promise<void>;
 
   // Acciones de etiquetas (ilimitadas)
   addLabel: (name: string, color: string) => Promise<Label | null>;
@@ -258,6 +316,8 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
 
   deleteList: async (listId: string) => {
+    // La limpieza de assets (portadas/adjuntos de las tarjetas borradas) vive en
+    // el repositorio, dentro de su transacción de cascada.
     set({
       lists: get().lists.filter((l) => l.id !== listId),
       cards: get().cards.filter((c) => c.listId !== listId),
@@ -309,6 +369,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     await get().repository.syncCardsPositions(toSync);
   },
 
+  // La limpieza de assets vive en el repositorio (transacción con db.assets).
   deleteCard: async (cardId: string) => {
     set({
       cards: get().cards.filter((c) => c.id !== cardId),
@@ -318,6 +379,276 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
 
   setSelectedCardId: (cardId) => set({ selectedCardId: cardId }),
+
+  // --- Tarjetas pro (Fase 3) ---
+
+  setCardCover: async (cardId: string, color: string) => {
+    const { repository } = get();
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card || !color) return;
+
+    const previous = card.cover;
+    await get().updateCard(cardId, { cover: { type: 'color', color } });
+    if (previous?.type === 'image') {
+      releaseAssetUrl(previous.assetId);
+      await repository.deleteAsset(previous.assetId);
+    }
+  },
+
+  setCardCoverImage: async (cardId: string, file: File) => {
+    const { board, repository } = get();
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!board || !card || !file.type.startsWith('image/')) return;
+
+    // Portada 100% local: File -> arrayBuffer -> Blob guardado con boardId del
+    // tablero dueño (igual que el fondo), para que deleteBoard cubra la cascada.
+    const buffer = await file.arrayBuffer();
+    const blob = new Blob([buffer], { type: file.type });
+    const assetId = await repository.saveAsset(blob, {
+      boardId: board.id,
+      mimeType: blob.type,
+      fileName: file.name,
+    });
+
+    const previous = card.cover;
+    await get().updateCard(cardId, { cover: { type: 'image', assetId } });
+    if (previous?.type === 'image' && previous.assetId !== assetId) {
+      releaseAssetUrl(previous.assetId);
+      await repository.deleteAsset(previous.assetId);
+    }
+  },
+
+  removeCardCover: async (cardId: string) => {
+    const { repository } = get();
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card || !card.cover) return;
+
+    const previous = card.cover;
+    await get().updateCard(cardId, { cover: null });
+    if (previous.type === 'image') {
+      releaseAssetUrl(previous.assetId);
+      await repository.deleteAsset(previous.assetId);
+    }
+  },
+
+  addCardAttachment: async (cardId: string, file: File) => {
+    const { board, repository } = get();
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!board || !card) return;
+
+    const mimeType = file.type || 'application/octet-stream';
+    const buffer = await file.arrayBuffer();
+    const blob = new Blob([buffer], { type: mimeType });
+    const assetId = await repository.saveAsset(blob, {
+      boardId: board.id,
+      mimeType,
+      fileName: file.name,
+    });
+
+    await get().updateCard(cardId, {
+      attachments: [
+        ...(card.attachments ?? []),
+        { id: uuidv4(), fileName: file.name, mimeType, assetId },
+      ],
+    });
+  },
+
+  removeCardAttachment: async (cardId: string, attachmentId: string) => {
+    const { repository } = get();
+    const card = get().cards.find((c) => c.id === cardId);
+    const attachment = card?.attachments.find((a) => a.id === attachmentId);
+    if (!card || !attachment) return;
+
+    await get().updateCard(cardId, {
+      attachments: card.attachments.filter((a) => a.id !== attachmentId),
+    });
+    releaseAssetUrl(attachment.assetId);
+    await repository.deleteAsset(attachment.assetId);
+  },
+
+  addChecklist: async (cardId: string, title: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    const trimmed = title.trim();
+    if (!card || !trimmed) return;
+
+    await get().updateCard(cardId, {
+      checklists: [...(card.checklists ?? []), { id: uuidv4(), title: trimmed, items: [] }],
+    });
+  },
+
+  removeChecklist: async (cardId: string, checklistId: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card) return;
+
+    await get().updateCard(cardId, {
+      checklists: (card.checklists ?? []).filter((cl) => cl.id !== checklistId),
+    });
+  },
+
+  addChecklistItem: async (cardId: string, checklistId: string, text: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    const trimmed = text.trim();
+    if (!card || !trimmed) return;
+
+    await get().updateCard(cardId, {
+      checklists: mapChecklist(card, checklistId, (cl) => ({
+        ...cl,
+        items: [...cl.items, { id: uuidv4(), text: trimmed, done: false }],
+      })),
+    });
+  },
+
+  toggleChecklistItem: async (cardId: string, checklistId: string, itemId: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card) return;
+
+    await get().updateCard(cardId, {
+      checklists: mapChecklist(card, checklistId, (cl) => ({
+        ...cl,
+        items: cl.items.map((item) => (item.id === itemId ? { ...item, done: !item.done } : item)),
+      })),
+    });
+  },
+
+  removeChecklistItem: async (cardId: string, checklistId: string, itemId: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card) return;
+
+    await get().updateCard(cardId, {
+      checklists: mapChecklist(card, checklistId, (cl) => ({
+        ...cl,
+        items: cl.items.filter((item) => item.id !== itemId),
+      })),
+    });
+  },
+
+  // Convierte un ítem de checklist en tarjeta nueva EN LA MISMA LISTA de la
+  // tarjeta origen y quita el ítem del checklist: sin duplicar el texto.
+  convertChecklistItemToCard: async (cardId: string, checklistId: string, itemId: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    const checklist = card?.checklists.find((cl) => cl.id === checklistId);
+    const item = checklist?.items.find((i) => i.id === itemId);
+    if (!card || !checklist || !item) return;
+
+    await get().addCard(card.listId, item.text);
+    await get().updateCard(card.id, {
+      checklists: mapChecklist(card, checklistId, (cl) => ({
+        ...cl,
+        items: cl.items.filter((i) => i.id !== itemId),
+      })),
+    });
+  },
+
+  setCardDueDate: async (cardId: string, isoDate: string | null) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card || isoDate === card.dueDate) return;
+
+    // Nueva fecha => el estado "completada" previo ya no aplica.
+    await get().updateCard(cardId, { dueDate: isoDate, dueComplete: false });
+  },
+
+  toggleCardDueComplete: async (cardId: string) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card || !card.dueDate) return;
+
+    await get().updateCard(cardId, { dueComplete: !card.dueComplete });
+  },
+
+  setCustomFieldValue: async (cardId: string, fieldId: string, value: string | number | null) => {
+    const card = get().cards.find((c) => c.id === cardId);
+    if (!card) return;
+
+    const values = { ...(card.customFieldValues ?? {}) };
+    if (value === null) delete values[fieldId];
+    else values[fieldId] = value;
+    await get().updateCard(cardId, { customFieldValues: values });
+  },
+
+  // --- Definiciones de campos personalizados (persisten con el tablero) ---
+
+  addCustomField: async (name: string, type: CustomFieldDef['type']) => {
+    const { board, repository } = get();
+    const trimmed = name.trim();
+    if (!board || !trimmed) return;
+
+    const customFields = [...(board.customFields ?? []), { id: uuidv4(), name: trimmed, type }];
+    set({
+      board: { ...board, customFields },
+      boards: get().boards.map((b) => (b.id === board.id ? { ...b, customFields } : b)),
+    });
+    await repository.updateBoard(board.id, { customFields });
+  },
+
+  updateCustomField: async (fieldId: string, updates: Partial<Pick<CustomFieldDef, 'name' | 'type'>>) => {
+    const { board, repository } = get();
+    if (!board) return;
+
+    const previous = (board.customFields ?? []).find((f) => f.id === fieldId);
+    const customFields = (board.customFields ?? []).map((f) =>
+      f.id === fieldId ? { ...f, ...updates } : f
+    );
+    set({
+      board: { ...board, customFields },
+      boards: get().boards.map((b) => (b.id === board.id ? { ...b, customFields } : b)),
+    });
+    await repository.updateBoard(board.id, { customFields });
+
+    // Retipar deja valores con el tipo viejo: se limpian en todas las tarjetas
+    // (transacción del repositorio, patrón deleteLabel) para no dejar huérfanos.
+    if (updates.type && previous && previous.type !== updates.type) {
+      await repository.clearCustomFieldValues(board.id, fieldId);
+      set({ cards: dropCustomFieldValues(get().cards, fieldId) });
+    }
+  },
+
+  removeCustomField: async (fieldId: string) => {
+    const { board, repository } = get();
+    if (!board) return;
+
+    const customFields = (board.customFields ?? []).filter((f) => f.id !== fieldId);
+    set({
+      board: { ...board, customFields },
+      boards: get().boards.map((b) => (b.id === board.id ? { ...b, customFields } : b)),
+    });
+    await repository.updateBoard(board.id, { customFields });
+    await repository.clearCustomFieldValues(board.id, fieldId);
+    set({ cards: dropCustomFieldValues(get().cards, fieldId) });
+  },
+
+  addCustomFieldOption: async (fieldId: string, label: string) => {
+    const { board, repository } = get();
+    const trimmed = label.trim();
+    if (!board || !trimmed) return;
+
+    const customFields = (board.customFields ?? []).map((f) =>
+      f.id === fieldId ? { ...f, options: [...(f.options ?? []), { id: uuidv4(), label: trimmed }] } : f
+    );
+    set({
+      board: { ...board, customFields },
+      boards: get().boards.map((b) => (b.id === board.id ? { ...b, customFields } : b)),
+    });
+    await repository.updateBoard(board.id, { customFields });
+  },
+
+  removeCustomFieldOption: async (fieldId: string, optionId: string) => {
+    const { board, repository } = get();
+    if (!board) return;
+
+    const customFields = (board.customFields ?? []).map((f) =>
+      f.id === fieldId ? { ...f, options: (f.options ?? []).filter((o) => o.id !== optionId) } : f
+    );
+    set({
+      board: { ...board, customFields },
+      boards: get().boards.map((b) => (b.id === board.id ? { ...b, customFields } : b)),
+    });
+    await repository.updateBoard(board.id, { customFields });
+
+    // Los valores que apuntaban a la opción quitada quedan huérfanos: se limpian.
+    await repository.clearCustomFieldValues(board.id, fieldId, optionId);
+    set({ cards: dropCustomFieldValues(get().cards, fieldId, optionId) });
+  },
+
+  // --- Etiquetas (ilimitadas) ---
 
   addLabel: async (name: string, color: string) => {
     const { board, repository } = get();
@@ -336,7 +667,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     await get().repository.updateLabel(labelId, updates);
   },
 
-  deleteLabel: async (labelId: string) => {
+  deleteLabel: async (labelId) => {
     set({
       labels: get().labels.filter((l) => l.id !== labelId),
       cards: get().cards.map((c) => ({

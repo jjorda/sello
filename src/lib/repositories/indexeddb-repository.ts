@@ -13,6 +13,30 @@ const DEFAULT_LABELS = [
   { name: 'Listo para revisar', color: '#22c55e' },
 ];
 
+// Normaliza una tarjeta de fases anteriores (sin campos Fase 3) con los
+// defaults vacíos, para que la UI nunca vea undefined en runtime.
+function normalizeCard(card: Card): Card {
+  return {
+    ...card,
+    labelIds: card.labelIds ?? [],
+    checklists: card.checklists ?? [],
+    dueDate: card.dueDate ?? null,
+    dueComplete: card.dueComplete ?? false,
+    cover: card.cover ?? null,
+    attachments: card.attachments ?? [],
+    customFieldValues: card.customFieldValues ?? {},
+  };
+}
+
+// AssetIds que una tarjeta mantiene vivos: portada-imagen y adjuntos. Lo usan
+// deleteCard y deleteList para no dejar Blobs huérfanos en IndexedDB.
+function cardAssetIds(card: Card): string[] {
+  const ids: string[] = [];
+  if (card.cover?.type === 'image') ids.push(card.cover.assetId);
+  for (const attachment of card.attachments ?? []) ids.push(attachment.assetId);
+  return ids;
+}
+
 // Semilla reutilizable: contenido inicial de un tablero recién creado.
 function buildSeedContent(boardId: string, now: string): { lists: List[]; labels: Label[] } {
   return {
@@ -45,6 +69,7 @@ export class IndexedDBRepository implements BoardRepository {
       id: uuidv4(),
       title: title.trim() || 'Tablero sin título',
       background: DEFAULT_BACKGROUND,
+      customFields: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -62,19 +87,22 @@ export class IndexedDBRepository implements BoardRepository {
   }
 
   async loadBoard(boardId: string): Promise<BoardData | null> {
-    const board = await db.boards.get(boardId);
-    if (!board) return null; // id huérfano (localStorage viejo o IndexedDB borrada)
+    const boardRow = await db.boards.get(boardId);
+    if (!boardRow) return null; // id huérfano (localStorage viejo o IndexedDB borrada)
+    // Tablero de fase 2 sin customFields: defaults también para el tablero.
+    const board: Board = { ...boardRow, customFields: boardRow.customFields ?? [] };
 
-    const [lists, cards, labels] = await Promise.all([
+    const [lists, cardRows, labels] = await Promise.all([
       db.lists.where('boardId').equals(board.id).sortBy('position'),
       db.cards.where('boardId').equals(board.id).sortBy('position'),
       db.labels.where('boardId').equals(board.id).toArray(),
     ]);
+    const cards = cardRows.map(normalizeCard);
 
     return { board, lists, cards, labels };
   }
 
-  async updateBoard(boardId: string, updates: Partial<Pick<Board, 'title' | 'background'>>): Promise<void> {
+  async updateBoard(boardId: string, updates: Partial<Pick<Board, 'title' | 'background' | 'customFields'>>): Promise<void> {
     await db.boards.update(boardId, { ...updates, updatedAt: new Date().toISOString() });
   }
 
@@ -138,8 +166,14 @@ export class IndexedDBRepository implements BoardRepository {
   }
 
   async deleteList(listId: string): Promise<void> {
-    await db.transaction('rw', db.lists, db.cards, async () => {
+    // Cascada en UNA transacción que incluye assets: las tarjetas de la lista
+    // pueden portar portada-imagen o adjuntos (reutiliza la recolección de
+    // deleteCard), así no quedan Blobs huérfanos.
+    await db.transaction('rw', db.lists, db.cards, db.assets, async () => {
+      const cards = await db.cards.where('listId').equals(listId).toArray();
+      const assetIds = cards.flatMap(cardAssetIds);
       await db.cards.where('listId').equals(listId).delete();
+      for (const assetId of assetIds) await db.assets.delete(assetId);
       await db.lists.delete(listId);
     });
   }
@@ -154,6 +188,12 @@ export class IndexedDBRepository implements BoardRepository {
       description: '',
       position,
       labelIds: [],
+      checklists: [],
+      dueDate: null,
+      dueComplete: false,
+      cover: null,
+      attachments: [],
+      customFieldValues: {},
       createdAt: now,
       updatedAt: now,
     };
@@ -180,7 +220,31 @@ export class IndexedDBRepository implements BoardRepository {
   }
 
   async deleteCard(cardId: string): Promise<void> {
-    await db.cards.delete(cardId);
+    // Lee la tarjeta antes de borrarla para recoger portada-imagen y adjuntos,
+    // y borra tarjeta + assets en UNA transacción con db.assets.
+    await db.transaction('rw', db.cards, db.assets, async () => {
+      const card = await db.cards.get(cardId);
+      if (!card) return;
+      const assetIds = cardAssetIds(card);
+      await db.cards.delete(cardId);
+      for (const assetId of assetIds) await db.assets.delete(assetId);
+    });
+  }
+
+  async clearCustomFieldValues(boardId: string, fieldId: string, value?: string | number): Promise<void> {
+    // Patrón de deleteLabel: una transacción que limpia todas las tarjetas del
+    // tablero que llevan el campo (o el valor exacto) para no dejar huérfanos.
+    await db.transaction('rw', db.cards, async () => {
+      const cards = await db.cards.where('boardId').equals(boardId).toArray();
+      for (const card of cards) {
+        const values = card.customFieldValues ?? {};
+        if (!Object.prototype.hasOwnProperty.call(values, fieldId)) continue;
+        if (value !== undefined && values[fieldId] !== value) continue;
+        const next = { ...values };
+        delete next[fieldId];
+        await db.cards.update(card.id, { customFieldValues: next, updatedAt: new Date().toISOString() });
+      }
+    });
   }
 
   async createLabel(boardId: string, name: string, color: string): Promise<Label> {
