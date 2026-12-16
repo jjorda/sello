@@ -1,9 +1,24 @@
-import type { Board, BoardData, Card, Label, List } from '@/types/kanban';
+import type { Asset, Board, BoardData, Card, Label, List } from '@/types/kanban';
+
+// Metadatos de un asset local (el Blob viaja aparte en saveAsset).
+export interface AssetMeta {
+  boardId: string;
+  mimeType: string;
+  fileName?: string;
+}
 
 export interface BoardRepository {
-  // Boards
-  getOrCreateDefaultBoard(): Promise<BoardData>;
+  // Boards (multi-tablero)
+  listBoards(): Promise<Board[]>; // Solo metadatos de tablero, sin lists/cards
+  createBoard(title: string, options?: { withDefaultContent?: boolean }): Promise<Board>;
+  loadBoard(boardId: string): Promise<BoardData | null>; // null si el id no existe (p. ej. localStorage huérfano)
   updateBoard(boardId: string, updates: Partial<Pick<Board, 'title' | 'background'>>): Promise<void>;
+  deleteBoard(boardId: string): Promise<void>; // Cascada completa en una transacción Dexie
+
+  // Assets (Blobs locales en IndexedDB)
+  saveAsset(blob: Blob, meta: AssetMeta): Promise<string>; // Devuelve el assetId
+  getAsset(assetId: string): Promise<Asset | null>;
+  deleteAsset(assetId: string): Promise<void>;
 
   // Lists
   createList(boardId: string, title: string, position: number): Promise<List>;

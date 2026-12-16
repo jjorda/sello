@@ -39,3 +39,14 @@ export interface BoardData {
   cards: Card[];
   labels: Label[];
 }
+
+// Imagen guardada como Blob local en IndexedDB (fondo en Fase 2; portadas y
+// adjuntos en fases posteriores). Nunca contiene una URL remota.
+export interface Asset {
+  id: string;
+  boardId: string; // Tablero dueño: permite borrar en cascada y exportar/importar
+  blob: Blob;
+  mimeType: string; // Necesario para reconstruir el Blob al exportar/importar el zip
+  fileName: string;
+  createdAt: string;
+}

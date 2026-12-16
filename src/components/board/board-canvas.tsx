@@ -22,6 +22,7 @@ import {
 import { Plus, X, Loader2 } from 'lucide-react';
 import type { Card, List } from '@/types/kanban';
 import { useBoardStore } from '@/store/use-board-store';
+import { assetIdFromBackground, cacheAssetUrl, getCachedAssetUrl } from '@/lib/asset-urls';
 import { BoardHeader } from './board-header';
 import { BoardList } from './board-list';
 import { CardItem } from './card-item';
@@ -32,7 +33,8 @@ export function BoardCanvas() {
   const lists = useBoardStore((s) => s.lists);
   const cards = useBoardStore((s) => s.cards);
   const isLoading = useBoardStore((s) => s.isLoading);
-  const initBoard = useBoardStore((s) => s.initBoard);
+  const initBoards = useBoardStore((s) => s.initBoards);
+  const repository = useBoardStore((s) => s.repository);
   const addList = useBoardStore((s) => s.addList);
   const setListsOrder = useBoardStore((s) => s.setListsOrder);
   const setCardsOrder = useBoardStore((s) => s.setCardsOrder);
@@ -59,8 +61,53 @@ export function BoardCanvas() {
   );
 
   useEffect(() => {
-    initBoard();
-  }, [initBoard]);
+    initBoards();
+  }, [initBoards]);
+
+  // Resuelve el fondo activo: 'image:<assetId>' pide el Blob local y crea una object
+  // URL cacheada solo en cliente; color/gradiente se aplican tal cual. Nunca next/image
+  // ni URLs remotas: el modo invitado es 100% local.
+  const assetId = assetIdFromBackground(board?.background ?? '');
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [syncedAssetId, setSyncedAssetId] = useState<string | null>(assetId);
+  if (syncedAssetId !== assetId) {
+    setSyncedAssetId(assetId);
+    setImageUrl(null);
+  }
+
+  useEffect(() => {
+    if (!assetId) return;
+    let cancelled = false;
+    const load = async () => {
+      let url = getCachedAssetUrl(assetId);
+      if (!url) {
+        const asset = await repository.getAsset(assetId);
+        if (cancelled) return;
+        if (!asset) {
+          setImageUrl(null);
+          return;
+        }
+        url = cacheAssetUrl(assetId, asset.blob);
+      }
+      if (cancelled) return;
+      setImageUrl(url);
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [assetId, repository]);
+
+  const backgroundStyle: React.CSSProperties =
+    assetId && imageUrl
+      ? {
+          backgroundImage: `url("${imageUrl}")`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+        }
+      : assetId
+        ? { background: '#0f172a' }
+        : { background: board?.background ?? '#0f172a' };
 
   useEffect(() => {
     if (isAddingList) {
@@ -188,7 +235,7 @@ export function BoardCanvas() {
   return (
     <div
       className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{ background: board.background }}
+      style={backgroundStyle}
     >
       <BoardHeader />
 
