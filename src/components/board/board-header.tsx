@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { HardDrive, Layers } from 'lucide-react';
+import { HardDrive } from 'lucide-react';
 import { useBoardStore } from '@/store/use-board-store';
 import { SelloLogo } from '@/components/brand/sello-logo';
 
@@ -36,7 +36,7 @@ export function BoardHeader() {
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 bg-black/25 px-4 backdrop-blur-md">
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2 rounded-lg bg-white/10 px-2.5 py-1.5 text-white">
-          <Layers className="h-4 w-4 text-sky-400" />
+          <SelloLogo size={16} />
           <span className="text-sm font-bold tracking-tight">Sello</span>
         </div>
 
